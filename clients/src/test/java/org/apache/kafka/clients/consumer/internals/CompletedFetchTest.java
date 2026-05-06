@@ -44,10 +44,13 @@ import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.common.utils.internals.LogContext;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -208,6 +211,159 @@ public class CompletedFetchTest {
                 assertArrayEquals("otherValue".getBytes(), Utils.toNullableArray(valueThrown.valueBuffer()));
                 assertEquals(headers, valueThrown.headers());
             }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        // numRecords, leaderEpoch (-1 encodes NO_PARTITION_LEADER_EPOCH)
+        "0, -1",
+        "0, 5",
+        "1, -1",
+        "1, 0",
+        "1, 7",
+        "100, -1",
+        "100, 42",
+        "1000, 0",
+        "1000, 12345"
+    })
+    public void testLeaderEpochAssignedToEveryRecord(int numRecords, int leaderEpoch) {
+        // Byte-equivalence contract: every ConsumerRecord returned from fetchRecords
+        // MUST carry the same leaderEpoch derived from the current batch's
+        // partitionLeaderEpoch — specifically Optional.of(leaderEpoch) for a non-sentinel
+        // value, or Optional.empty() for NO_PARTITION_LEADER_EPOCH.
+        FetchResponseData.PartitionData partitionData = new FetchResponseData.PartitionData()
+                .setRecords(newRecordsWithLeaderEpoch(0, numRecords, leaderEpoch));
+
+        try (final Deserializers<String, String> deserializers = newStringDeserializers()) {
+            CompletedFetch completedFetch = newCompletedFetch(0, partitionData);
+            FetchConfig fetchConfig = newFetchConfig(IsolationLevel.READ_UNCOMMITTED, true);
+            List<ConsumerRecord<String, String>> records = completedFetch.fetchRecords(fetchConfig, deserializers, numRecords + 10);
+            assertEquals(numRecords, records.size());
+
+            Optional<Integer> expected = leaderEpoch == RecordBatch.NO_PARTITION_LEADER_EPOCH
+                    ? Optional.empty()
+                    : Optional.of(leaderEpoch);
+            for (ConsumerRecord<String, String> r : records) {
+                assertEquals(expected, r.leaderEpoch(),
+                        "record at offset " + r.offset() + " had unexpected leaderEpoch");
+            }
+        }
+    }
+
+    @Test
+    public void testLeaderEpochAcrossMultipleBatches() {
+        // Two batches concatenated in a single fetched buffer with different leader epochs.
+        // Every record in batch 1 must see epoch 3; every record in batch 2 must see epoch 7.
+        ByteBuffer buffer = ByteBuffer.allocate(4096);
+        appendBatch(buffer, 0, 5, 3);
+        appendBatch(buffer, 5, 5, 7);
+        buffer.flip();
+        Records rawRecords = MemoryRecords.readableRecords(buffer);
+
+        FetchResponseData.PartitionData partitionData = new FetchResponseData.PartitionData()
+                .setRecords(rawRecords);
+
+        try (final Deserializers<String, String> deserializers = newStringDeserializers()) {
+            CompletedFetch completedFetch = newCompletedFetch(0, partitionData);
+            FetchConfig fetchConfig = newFetchConfig(IsolationLevel.READ_UNCOMMITTED, true);
+            List<ConsumerRecord<String, String>> records = completedFetch.fetchRecords(fetchConfig, deserializers, 100);
+            assertEquals(10, records.size());
+            for (int i = 0; i < 5; i++) {
+                assertEquals(Optional.of(3), records.get(i).leaderEpoch());
+            }
+            for (int i = 5; i < 10; i++) {
+                assertEquals(Optional.of(7), records.get(i).leaderEpoch());
+            }
+        }
+    }
+
+    @Test
+    public void testLeaderEpochAcrossFetchCalls() {
+        // Drain a single batch over multiple fetchRecords calls. Every call must see
+        // the same leaderEpoch.
+        int numRecords = 20;
+        int leaderEpoch = 42;
+        FetchResponseData.PartitionData partitionData = new FetchResponseData.PartitionData()
+                .setRecords(newRecordsWithLeaderEpoch(0, numRecords, leaderEpoch));
+
+        try (final Deserializers<String, String> deserializers = newStringDeserializers()) {
+            CompletedFetch completedFetch = newCompletedFetch(0, partitionData);
+            FetchConfig fetchConfig = newFetchConfig(IsolationLevel.READ_UNCOMMITTED, true);
+            Optional<Integer> expected = Optional.of(leaderEpoch);
+            int total = 0;
+            while (total < numRecords) {
+                List<ConsumerRecord<String, String>> records = completedFetch.fetchRecords(fetchConfig, deserializers, 3);
+                if (records.isEmpty()) break;
+                for (ConsumerRecord<String, String> r : records) {
+                    assertEquals(expected, r.leaderEpoch());
+                }
+                total += records.size();
+            }
+            assertEquals(numRecords, total);
+        }
+    }
+
+    @Test
+    public void testLeaderEpochTransactionalBatchIncluded() {
+        // Transactional (non-aborted) batch. Every user record must see the committed
+        // leader epoch. This also covers the control-batch skip path, which must not
+        // perturb leaderEpoch state for later user records.
+        int numRecords = 10;
+        Records rawRecords = newTransactionalRecords(ControlRecordType.COMMIT, numRecords);
+        FetchResponseData.PartitionData partitionData = new FetchResponseData.PartitionData()
+                .setRecords(rawRecords);
+        try (final Deserializers<String, String> deserializers = newStringDeserializers()) {
+            FetchConfig fetchConfig = newFetchConfig(IsolationLevel.READ_COMMITTED, true);
+            CompletedFetch completedFetch = newCompletedFetch(0, partitionData);
+            List<ConsumerRecord<String, String>> records = completedFetch.fetchRecords(fetchConfig, deserializers, 100);
+            assertEquals(numRecords, records.size());
+            // newTransactionalRecords builds with RecordBatch.NO_PARTITION_LEADER_EPOCH,
+            // so every record must report Optional.empty().
+            for (ConsumerRecord<String, String> r : records) {
+                assertEquals(Optional.empty(), r.leaderEpoch());
+            }
+        }
+    }
+
+    private Records newRecordsWithLeaderEpoch(long baseOffset, int count, int leaderEpoch) {
+        ByteBuffer buffer = ByteBuffer.allocate(8 * 1024 + count * 64);
+        try (MemoryRecordsBuilder builder = MemoryRecords.builder(
+                buffer,
+                RecordBatch.CURRENT_MAGIC_VALUE,
+                Compression.NONE,
+                TimestampType.CREATE_TIME,
+                baseOffset,
+                System.currentTimeMillis(),
+                RecordBatch.NO_PRODUCER_ID,
+                RecordBatch.NO_PRODUCER_EPOCH,
+                RecordBatch.NO_SEQUENCE,
+                false,
+                leaderEpoch)) {
+            for (int i = 0; i < count; i++) {
+                builder.append(0L, "key".getBytes(), ("value-" + i).getBytes());
+            }
+            return builder.build();
+        }
+    }
+
+    private void appendBatch(ByteBuffer buffer, long baseOffset, int count, int leaderEpoch) {
+        try (MemoryRecordsBuilder builder = MemoryRecords.builder(
+                buffer,
+                RecordBatch.CURRENT_MAGIC_VALUE,
+                Compression.NONE,
+                TimestampType.CREATE_TIME,
+                baseOffset,
+                System.currentTimeMillis(),
+                RecordBatch.NO_PRODUCER_ID,
+                RecordBatch.NO_PRODUCER_EPOCH,
+                RecordBatch.NO_SEQUENCE,
+                false,
+                leaderEpoch)) {
+            for (int i = 0; i < count; i++) {
+                builder.append(0L, "key".getBytes(), ("value-" + (baseOffset + i)).getBytes());
+            }
+            builder.build();
         }
     }
 
