@@ -22,7 +22,6 @@ import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.utils.internals.AbstractIterator;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
@@ -37,13 +36,27 @@ public class RecordHeaders implements Headers {
     }
 
     public RecordHeaders(Header[] headers) {
-        this(headers == null ? null : Arrays.asList(headers));
+        // Hot path: every consumed Kafka record flows through
+        // CompletedFetch.parseRecord -> new RecordHeaders(record.headers()).
+        // The common case is an empty Header[] (DefaultRecord.readFrom
+        // assigns Record.EMPTY_HEADERS when numHeaders == 0). Skip the
+        // Arrays.asList wrapper + Iterable dispatch entirely and avoid
+        // the 10-capacity ArrayList default for the 0-headers case.
+        if (headers == null || headers.length == 0) {
+            this.headers = new ArrayList<>(0);
+        } else {
+            this.headers = new ArrayList<>(headers.length);
+            for (Header header : headers) {
+                Objects.requireNonNull(header, "Header cannot be null.");
+                this.headers.add(header);
+            }
+        }
     }
 
     public RecordHeaders(Iterable<Header> headers) {
         //Use efficient copy constructor if possible, fallback to iteration otherwise
         if (headers == null) {
-            this.headers = new ArrayList<>();
+            this.headers = new ArrayList<>(0);
         } else if (headers instanceof RecordHeaders) {
             this.headers = new ArrayList<>(((RecordHeaders) headers).headers);
         } else {

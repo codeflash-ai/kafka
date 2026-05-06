@@ -64,29 +64,54 @@ public abstract class BufferSupplier implements AutoCloseable {
     public abstract void close();
 
     private static class DefaultSupplier extends BufferSupplier {
-        // We currently use a single block size, so optimise for that case
-        private final Map<Integer, Deque<ByteBuffer>> bufferMap = new HashMap<>(1);
+        // Fast path: a single cached buffer for the common case of a single
+        // block size and a single buffer in flight. Avoids the HashMap.get
+        // / computeIfAbsent + Integer autobox + ArrayDeque allocation that
+        // dominates release() CPU for consumer decompression workloads.
+        private ByteBuffer cachedBuffer;
+        // Slow path: multi-size / multi-in-flight cache, lazily created.
+        private Map<Integer, Deque<ByteBuffer>> bufferMap;
 
         @Override
         public ByteBuffer get(int size) {
-            Deque<ByteBuffer> bufferQueue = bufferMap.get(size);
-            if (bufferQueue == null || bufferQueue.isEmpty())
-                return ByteBuffer.allocate(size);
-            else
-                return bufferQueue.pollFirst();
+            ByteBuffer cached = cachedBuffer;
+            if (cached != null && cached.capacity() == size) {
+                cachedBuffer = null;
+                return cached;
+            }
+            if (bufferMap != null) {
+                Deque<ByteBuffer> bufferQueue = bufferMap.get(size);
+                if (bufferQueue != null && !bufferQueue.isEmpty()) {
+                    return bufferQueue.pollFirst();
+                }
+            }
+            return ByteBuffer.allocate(size);
         }
 
         @Override
         public void release(ByteBuffer buffer) {
             buffer.clear();
-            // We currently keep a single buffer in flight, so optimise for that case
+            if (cachedBuffer == null) {
+                cachedBuffer = buffer;
+                return;
+            }
+            // Multi-buffer-in-flight fallback. We preserve the existing
+            // contract that every released buffer remains reusable by a
+            // future get(size) call.
+            if (bufferMap == null) {
+                bufferMap = new HashMap<>(1);
+            }
             Deque<ByteBuffer> bufferQueue = bufferMap.computeIfAbsent(buffer.capacity(), k -> new ArrayDeque<>(1));
             bufferQueue.addLast(buffer);
         }
 
         @Override
         public void close() {
-            bufferMap.clear();
+            cachedBuffer = null;
+            if (bufferMap != null) {
+                bufferMap.clear();
+                bufferMap = null;
+            }
         }
     }
 

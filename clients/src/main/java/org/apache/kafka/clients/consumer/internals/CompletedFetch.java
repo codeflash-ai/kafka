@@ -281,7 +281,11 @@ public class CompletedFetch {
                 if (lastRecord == null)
                     break;
 
-                Optional<Integer> leaderEpoch = maybeLeaderEpoch(currentBatch.partitionLeaderEpoch());
+                // lastEpoch was computed once per batch by nextFetchedRecord (and is the
+                // identical value this call would otherwise recompute from
+                // currentBatch.partitionLeaderEpoch()). Reusing the field avoids an
+                // Optional.of allocation per record on the consumer fetch hot path.
+                Optional<Integer> leaderEpoch = lastEpoch;
                 TimestampType timestampType = currentBatch.timestampType();
                 ConsumerRecord<K, V> record = parseRecord(deserializers, partition, leaderEpoch, timestampType, lastRecord);
                 records.add(record);
