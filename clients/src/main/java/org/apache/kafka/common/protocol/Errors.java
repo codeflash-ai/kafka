@@ -423,13 +423,34 @@ public enum Errors {
     private static final Logger log = LoggerFactory.getLogger(Errors.class);
 
     private static final Map<Class<?>, Errors> CLASS_TO_ERROR = new HashMap<>();
-    private static final Map<Short, Errors> CODE_TO_ERROR = new HashMap<>();
+
+    // Dense array lookup table for forCode(short). Error codes are a small
+    // near-contiguous range (currently -1 to ~133). We index by (code - MIN_CODE)
+    // so the only negative code (UNKNOWN_SERVER_ERROR, -1) lands at index 0.
+    // Entries that do not correspond to any defined code remain null; forCode
+    // bounds-checks before accessing the array and falls back to
+    // UNKNOWN_SERVER_ERROR with the same log.warn behaviour as before.
+    private static final short MIN_CODE;
+    private static final short MAX_CODE;
+    private static final Errors[] CODE_TO_ERROR_ARR;
 
     static {
+        short min = Short.MAX_VALUE;
+        short max = Short.MIN_VALUE;
         for (Errors error : Errors.values()) {
-            if (CODE_TO_ERROR.put(error.code(), error) != null)
+            short c = error.code();
+            if (c < min) min = c;
+            if (c > max) max = c;
+        }
+        MIN_CODE = min;
+        MAX_CODE = max;
+        CODE_TO_ERROR_ARR = new Errors[max - min + 1];
+        for (Errors error : Errors.values()) {
+            int idx = error.code() - min;
+            if (CODE_TO_ERROR_ARR[idx] != null)
                 throw new ExceptionInInitializerError("Code " + error.code() + " for error " +
                         error + " has already been used");
+            CODE_TO_ERROR_ARR[idx] = error;
 
             if (error.exception != null)
                 CLASS_TO_ERROR.put(error.exception.getClass(), error);
@@ -505,13 +526,14 @@ public enum Errors {
      * Throw the exception if there is one
      */
     public static Errors forCode(short code) {
-        Errors error = CODE_TO_ERROR.get(code);
-        if (error != null) {
-            return error;
-        } else {
-            log.warn("Unexpected error code: {}.", code);
-            return UNKNOWN_SERVER_ERROR;
+        if (code >= MIN_CODE && code <= MAX_CODE) {
+            Errors error = CODE_TO_ERROR_ARR[code - MIN_CODE];
+            if (error != null) {
+                return error;
+            }
         }
+        log.warn("Unexpected error code: {}.", code);
+        return UNKNOWN_SERVER_ERROR;
     }
 
     /**

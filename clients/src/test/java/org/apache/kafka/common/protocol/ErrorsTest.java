@@ -88,4 +88,51 @@ public class ErrorsTest {
         assertEquals("org.apache.kafka.common.errors.InvalidTopicException", exceptionName);
     }
 
+    @Test
+    public void testForCodeReturnsMatchingForEveryDefinedCode() {
+        for (Errors error : Errors.values()) {
+            Errors resolved = Errors.forCode(error.code());
+            assertEquals(error, resolved,
+                "Errors.forCode(" + error.code() + ") should return " + error + " but returned " + resolved);
+        }
+    }
+
+    @Test
+    public void testForCodeReturnsUnknownServerErrorForOutOfRangeCodes() {
+        short maxDefined = Short.MIN_VALUE;
+        short minDefined = Short.MAX_VALUE;
+        Set<Short> defined = new HashSet<>();
+        for (Errors error : Errors.values()) {
+            if (error.code() > maxDefined) maxDefined = error.code();
+            if (error.code() < minDefined) minDefined = error.code();
+            defined.add(error.code());
+        }
+
+        // Probe codes just outside the defined range, plus Short.MIN/MAX and common non-zero values.
+        short[] probes = {
+            Short.MIN_VALUE,
+            (short) (minDefined - 1),
+            (short) (maxDefined + 1),
+            (short) (maxDefined + 100),
+            Short.MAX_VALUE,
+            -42, -32, 1000, 5000, 10000
+        };
+        for (short code : probes) {
+            if (defined.contains(code)) continue;
+            assertEquals(Errors.UNKNOWN_SERVER_ERROR, Errors.forCode(code),
+                "forCode(" + code + ") should return UNKNOWN_SERVER_ERROR for an undefined code");
+        }
+    }
+
+    @Test
+    public void testForCodeIsIdentityInverseOfCode() {
+        // Property: for every e, Errors.forCode(e.code()) is e, and forCode is idempotent on a round-trip.
+        for (Errors error : Errors.values()) {
+            Errors once = Errors.forCode(error.code());
+            Errors twice = Errors.forCode(once.code());
+            assertEquals(error, once);
+            assertEquals(once, twice);
+            assertEquals(error.code(), once.code());
+        }
+    }
 }
