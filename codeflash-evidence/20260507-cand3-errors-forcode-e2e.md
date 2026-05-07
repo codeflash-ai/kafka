@@ -30,29 +30,39 @@ and `kafka/core/build/libs/`. Identity verified:
 
 ## Results
 
+Half-widths below use t=2.776 (95% CI, df=4 for N=5) as required by the
+session rules. Values are recomputed directly from the raw records/sec
+per-run txt files listed under "Raw data" below.
+
 ### Producer throughput (records/sec sent, 5M record run)
 
-| side | N | mean | 95% CI (t-dist) | half-width % |
+| side | N | mean | 95% CI (t=2.776, df=4) | half-width % |
 |---|---|---|---|---|
-| trunk | 5 | 188,153 | [167,229, 209,077] | ±11.12% |
-| feature | 5 | 190,046 | [176,002, 204,090] | ±7.39% |
+| trunk | 5 | 188,153 | [169,899, 206,407] | ±9.70% |
+| feature | 5 | 190,046 | [177,794, 202,298] | ±6.45% |
 | Δ (feature / trunk - 1) | | +1.01% | CI overlap: YES | |
 
 ### Consumer throughput (records/sec read, 5M message run)
 
-| side | N | mean | 95% CI (t-dist) | half-width % |
+| side | N | mean | 95% CI (t=2.776, df=4) | half-width % |
 |---|---|---|---|---|
-| trunk | 5 | 267,182 | [200,897, 333,467] | ±24.81% |
-| feature | 5 | 240,174 | [168,802, 311,546] | ±29.72% |
+| trunk | 5 | 267,182 | [209,354, 325,009] | ±21.64% |
+| feature | 5 | 240,174 | [177,908, 302,440] | ±25.93% |
 | Δ (feature / trunk - 1) | | -10.11% | CI overlap: YES | |
 
 ### Raw data
 
-Trunk producer recs/sec: 195,588 · 193,244 · 161,907 · 195,565 · 194,462
-Feature producer recs/sec: 184,291 · 175,945 · 193,596 · 195,741 · 200,658
+Trunk producer recs/sec: 195,587.54 · 193,244.18 · 161,906.61 · 195,564.59 · 194,461.73
+Feature producer recs/sec: 184,291.03 · 175,944.82 · 193,595.85 · 195,740.68 · 200,658.16
 
-Trunk consumer recs/sec: 262,745 · 277,079 · 276,252 · 300,162 · 296,261 (parsed from last line of perf-test output)
-Feature consumer recs/sec: 268,481 · 223,624 · 317,726 · 211,069 · 258,996
+Trunk consumer recs/sec: 186,154.94 · 277,078.85 · 276,251.81 · 300,162.02 · 296,260.64
+Feature consumer recs/sec: 189,454.99 · 223,623.69 · 317,726.44 · 211,069.23 · 258,995.91
+
+Source txt files (retained in session directory):
+- `benchmarks/e2e/trunk-n5/producer-recs-per-sec.txt`
+- `benchmarks/e2e/trunk-n5/consumer-recs-per-sec.txt`
+- `benchmarks/e2e/feature-n5/producer-recs-per-sec.txt`
+- `benchmarks/e2e/feature-n5/consumer-recs-per-sec.txt`
 
 ## Analysis
 
@@ -68,7 +78,7 @@ HashMap.get` at ~0.15% of broker self-CPU; a 75% win on that is a
 Directionally negative. This is a **yellow flag** per the
 "CI overlap ≠ harmless" rule. Investigating:
 
-- **Pure variance**: consumer half-width is 25-30% at N=5. The point
+- **Pure variance**: consumer half-width is 22-26% at N=5. The point
   estimate is inside the noise band; statistical significance absent.
 - **No known mechanism for a consumer regression from Errors.forCode**:
   the new array-lookup path is strictly faster than the old HashMap path
@@ -76,10 +86,11 @@ Directionally negative. This is a **yellow flag** per the
   time in forCode was small (~0.4%). There is no plausible mechanism by
   which replacing HashMap lookup with array lookup would SLOW the
   consumer by 10%.
-- **Correlation with per-run variance on the trunk side**: trunk runs
-  3 and 4 ranged from 161,907 to 300,162 — a 85% spread. Feature runs
-  spread similarly (175,945 to 200,658 for producer; 211,069 to 317,726
-  for consumer). Same noise magnitude on both sides.
+- **Correlation with per-run variance on the trunk side**: trunk consumer
+  first run was 186,155 rec/s vs the last four in the 276k-300k band —
+  a 60% spread within trunk alone. Feature runs spread similarly
+  (175k-200k on producer; 189k-317k on consumer). Same noise magnitude
+  on both sides.
 - **Workload shape**: the broker + producer + consumer share 4 vCPU.
   Consumer throughput is extremely sensitive to which run's producer
   happens to saturate the CPU at the critical moment. A fresh consumer
@@ -93,7 +104,7 @@ producer/consumer VMs) to rule out any subtle negative interaction.
 
 Errors.forCode was 0.43% of consumer CPU cumulative and 0.15% of broker
 CPU cumulative. A 75% reduction there predicts:
-- Consumer E2E: 0.32% improvement (undetectable below 2-25% noise)
+- Consumer E2E: 0.32% improvement (undetectable below 22-26% noise)
 - Producer E2E: 0.11% improvement (undetectable)
 
 Both predictions are well inside the observed noise bands on all metrics.
@@ -101,11 +112,12 @@ Both predictions are well inside the observed noise bands on all metrics.
 ## Verdict
 
 **KEEP as LIBRARY PRIMITIVE** — the JMH evidence is strong (70-80% on
-4/4 configs with non-overlap CIs), the caller count (274 non-test sites)
-far exceeds the LIB-PRIM gate, and correctness is preserved by the 3
-equivalence tests in ErrorsTest. The E2E is inconclusive (overlap)
-but consistent with the Amdahl-predicted signal being smaller than the
-noise floor on a single-box cluster at N=5.
+4/4 configs with non-overlap CIs), the caller count (279 non-test sites
+as re-verified by fresh grep on this tree) far exceeds the LIB-PRIM
+gate, and correctness is preserved by the 3 equivalence tests in
+ErrorsTest. The E2E is inconclusive (overlap) but consistent with the
+Amdahl-predicted signal being smaller than the noise floor on a
+single-box cluster at N=5.
 
 **Not a strong-tier E2E keep on its own.** The campaign's strong-tier
 claim requires stacking multiple wins, and the other two candidates

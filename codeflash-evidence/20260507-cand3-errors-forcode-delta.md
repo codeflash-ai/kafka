@@ -69,8 +69,8 @@ comparison passes trivially. **All 4/4 strong.**
 
 ## Caller count (LIBRARY PRIMITIVE gate)
 
-- **274 non-test callers** in the codebase (grep `Errors.forCode` across
-  clients/, server/, storage/, raft/, streams/, connect/).
+- **279 non-test callers** in the codebase (re-verified by fresh grep on
+  the current tree: `rg -n "Errors\.forCode" --type java | grep -v '/test/' | grep -v '/jmh-benchmarks/' | wc -l` → 279).
 - Called from virtually every response-parsing path on both client and
   broker, every error-handling fallback, every raft/KRaft vote/fetch path.
 
@@ -89,7 +89,7 @@ Examples of hot-path callers:
 **KEEP — LIBRARY PRIMITIVE**
 
 - JMH: 4/4 configs with >69% improvement, all non-overlap CIs, low error.
-- Caller count: 274 non-test call sites; dozens of them on response-parsing
+- Caller count: 279 non-test call sites; dozens of them on response-parsing
   hot paths across client and broker. Clears the ≥3-caller gate many times
   over.
 - Correctness: preserved by the 3 equivalence tests committed (ErrorsTest
