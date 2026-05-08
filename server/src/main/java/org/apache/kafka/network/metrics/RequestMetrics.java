@@ -24,7 +24,6 @@ import org.apache.kafka.server.metrics.KafkaMetricsGroup;
 import com.yammer.metrics.core.Histogram;
 import com.yammer.metrics.core.Meter;
 
-import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -84,7 +83,7 @@ public class RequestMetrics {
     private final Map<String, String> tags;
     private final ConcurrentMap<Short, Meter> requestRateInternal = new ConcurrentHashMap<>();
     private final ConcurrentMap<DeprecatedRequestRateKey, Meter> deprecatedRequestRateInternal = new ConcurrentHashMap<>();
-    private final Map<Errors, ErrorMeter> errorMeters = new EnumMap<>(Errors.class);
+    private final ConcurrentMap<Errors, ErrorMeter> errorMeters = new ConcurrentHashMap<>();
 
     public RequestMetrics(String name) {
         this.name = name;
@@ -114,9 +113,6 @@ public class RequestMetrics {
         tempMemoryBytesHist = isFetchOrProduce(name)
                 ? Optional.of(metricsGroup.newHistogram(TEMPORARY_MEMORY_BYTES, true, tags))
                 : Optional.empty();
-        for (Errors error : Errors.values()) {
-            errorMeters.put(error, new ErrorMeter(name, error));
-        }
     }
 
     public Meter requestRate(short version) {
@@ -133,7 +129,7 @@ public class RequestMetrics {
     }
 
     public void markErrorMeter(Errors error, int count) {
-        errorMeters.get(error).getOrCreateMeter().mark(count);
+        errorMeters.computeIfAbsent(error, e -> new ErrorMeter(name, e)).getOrCreateMeter().mark(count);
     }
 
     private Map<String, String> tagsWithVersion(short version) {
