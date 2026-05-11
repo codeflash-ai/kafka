@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -58,24 +59,67 @@ public final class ApiMessageTypeGenerator implements TypeClassGenerator {
             }
         }
 
-        String requestSchema() {
-            if (requestSpec == null) {
-                return "null";
-            } else if (!requestSpec.hasValidVersion()) {
-                return "new Schema[0]";
-            } else {
-                return String.format("%sData.SCHEMAS", requestSpec.name());
+        /**
+         * Precompute, from the message spec, whether any field (or any field of
+         * any nested struct reachable from the request spec) has a bytes- or
+         * records-backed wire type. The runtime previously derived this answer
+         * by walking the resolved Schema[] at ApiKeys enum-init time, which
+         * forced class-init of every *Data class. By precomputing it at code
+         * generation time we keep ApiMessageType and ApiKeys class-init free
+         * of Schema[] references, so the underlying *Data classes are loaded
+         * lazily on first use.
+         */
+        boolean retainsBufferReference() {
+            if (requestSpec == null || !requestSpec.hasValidVersion()) {
+                return false;
             }
+            // Build a local struct registry so nested struct / struct-array
+            // fields can be resolved without relying on runtime Schema objects.
+            Map<String, StructSpec> localStructs = new HashMap<>();
+            for (StructSpec s : requestSpec.commonStructs()) {
+                localStructs.put(s.name(), s);
+            }
+            return structRetainsBufferReference(requestSpec.struct(), localStructs,
+                new java.util.HashSet<>());
         }
 
-        String responseSchema() {
-            if (responseSpec == null) {
-                return "null";
-            } else if (!requestSpec.hasValidVersion()) {
-                return "new Schema[0]";
-            } else {
-                return String.format("%sData.SCHEMAS", responseSpec.name());
+        private boolean structRetainsBufferReference(StructSpec struct,
+                                                     Map<String, StructSpec> localStructs,
+                                                     java.util.Set<String> visited) {
+            if (!visited.add(struct.name())) {
+                return false;
             }
+            for (FieldSpec field : struct.fields()) {
+                FieldType type = field.type();
+                if (type.isBytes() || type.isRecords()) {
+                    return true;
+                }
+                if (type.isStruct() || type.isStructArray()) {
+                    String structName;
+                    if (type.isStructArray()) {
+                        structName = ((FieldType.ArrayType) type).elementName();
+                    } else {
+                        structName = ((FieldType.StructType) type).typeName();
+                    }
+                    // Inline child fields, if present on this FieldSpec, take precedence
+                    // over any common-struct declaration.
+                    if (!field.fields().isEmpty()) {
+                        StructSpec synth = new StructSpec(structName,
+                            field.versions().toString(),
+                            Versions.NONE_STRING,
+                            field.fields());
+                        if (structRetainsBufferReference(synth, localStructs, visited)) {
+                            return true;
+                        }
+                    } else if (localStructs.containsKey(structName)) {
+                        if (structRetainsBufferReference(localStructs.get(structName),
+                                localStructs, visited)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
         }
     }
 
@@ -169,9 +213,11 @@ public final class ApiMessageTypeGenerator implements TypeClassGenerator {
         buffer.printf("%n");
         generateAccessor("apiKey", "short");
         buffer.printf("%n");
-        generateAccessor("requestSchemas", "Schema[]");
+        generateSchemasAccessor("request");
         buffer.printf("%n");
-        generateAccessor("responseSchemas", "Schema[]");
+        generateSchemasAccessor("response");
+        buffer.printf("%n");
+        generateAccessor("retainsBufferReference", "boolean");
         buffer.printf("%n");
         generateToString();
         buffer.printf("%n");
@@ -219,54 +265,53 @@ public final class ApiMessageTypeGenerator implements TypeClassGenerator {
                     .collect(Collectors.toList());
             }
 
-            buffer.printf("%s(\"%s\", (short) %d, %s, %s, (short) %d, (short) %d, (short) %d, (short) %d, %s, %s)%s%n",
+            buffer.printf("%s(\"%s\", (short) %d, (short) %d, (short) %d, (short) %d, (short) %d, %s, %s, %s)%s%n",
                 MessageGenerator.toSnakeCase(name).toUpperCase(Locale.ROOT),
                 MessageGenerator.capitalizeFirst(name),
                 entry.getKey(),
-                apiData.requestSchema(),
-                apiData.responseSchema(),
                 apiData.requestSpec.struct().versions().lowest(),
                 apiData.requestSpec.struct().versions().highest(),
                 apiData.requestSpec.struct().deprecatedVersions().lowest(),
                 apiData.requestSpec.struct().deprecatedVersions().highest(),
                 generateListenerTypeEnumSet(listeners),
                 apiData.requestSpec.latestVersionUnstable(),
+                apiData.retainsBufferReference(),
                 (numProcessed == apis.size()) ? ";" : ",");
         }
     }
 
     private void generateInstanceVariables() {
+        buffer.printf("private static final Schema[] EMPTY_SCHEMAS = new Schema[0];%n");
+        buffer.printf("%n");
         buffer.printf("public final String name;%n");
         buffer.printf("private final short apiKey;%n");
-        buffer.printf("private final Schema[] requestSchemas;%n");
-        buffer.printf("private final Schema[] responseSchemas;%n");
         buffer.printf("private final short lowestSupportedVersion;%n");
         buffer.printf("private final short highestSupportedVersion;%n");
         buffer.printf("private final short lowestDeprecatedVersion;%n");
         buffer.printf("private final short highestDeprecatedVersion;%n");
         buffer.printf("private final EnumSet<ListenerType> listeners;%n");
         buffer.printf("private final boolean latestVersionUnstable;%n");
+        buffer.printf("private final boolean retainsBufferReference;%n");
         headerGenerator.addImport(MessageGenerator.SCHEMA_CLASS);
         headerGenerator.addImport(MessageGenerator.ENUM_SET_CLASS);
     }
 
     private void generateEnumConstructor() {
         buffer.printf("ApiMessageType(String name, short apiKey, " +
-            "Schema[] requestSchemas, Schema[] responseSchemas, " +
             "short lowestSupportedVersion, short highestSupportedVersion, " +
             "short lowestDeprecatedVersion, short highestDeprecatedVersion, " +
-            "EnumSet<ListenerType> listeners, boolean latestVersionUnstable) {%n");
+            "EnumSet<ListenerType> listeners, boolean latestVersionUnstable, " +
+            "boolean retainsBufferReference) {%n");
         buffer.incrementIndent();
         buffer.printf("this.name = name;%n");
         buffer.printf("this.apiKey = apiKey;%n");
-        buffer.printf("this.requestSchemas = requestSchemas;%n");
-        buffer.printf("this.responseSchemas = responseSchemas;%n");
         buffer.printf("this.lowestSupportedVersion = lowestSupportedVersion;%n");
         buffer.printf("this.highestSupportedVersion = highestSupportedVersion;%n");
         buffer.printf("this.lowestDeprecatedVersion = lowestDeprecatedVersion;%n");
         buffer.printf("this.highestDeprecatedVersion = highestDeprecatedVersion;%n");
         buffer.printf("this.listeners = listeners;%n");
         buffer.printf("this.latestVersionUnstable = latestVersionUnstable;%n");
+        buffer.printf("this.retainsBufferReference = retainsBufferReference;%n");
         buffer.decrementIndent();
         buffer.printf("}%n");
     }
@@ -330,6 +375,42 @@ public final class ApiMessageTypeGenerator implements TypeClassGenerator {
         buffer.printf("public %s %s() {%n", type, name);
         buffer.incrementIndent();
         buffer.printf("return this.%s;%n", name);
+        buffer.decrementIndent();
+        buffer.printf("}%n");
+    }
+
+    /**
+     * Emit a switch-based lazy accessor for request or response schemas.
+     * First call for a given API forces class-init of exactly that one
+     * *Data class (not all of them at ApiMessageType enum-init time).
+     */
+    private void generateSchemasAccessor(String type) {
+        String capitalizedType = MessageGenerator.capitalizeFirst(type);
+        String methodName = type + "Schemas";
+        buffer.printf("public Schema[] %s() {%n", methodName);
+        buffer.incrementIndent();
+        buffer.printf("switch (apiKey) {%n");
+        buffer.incrementIndent();
+        for (Map.Entry<Short, ApiData> entry : apis.entrySet()) {
+            MessageSpec spec = messageSpec(type, entry.getKey(), entry.getValue());
+            buffer.printf("case %d:%n", entry.getKey());
+            buffer.incrementIndent();
+            if (spec.hasValidVersion()) {
+                buffer.printf("return %sData.SCHEMAS;%n",
+                    entry.getValue().name() + capitalizedType);
+            } else {
+                buffer.printf("return EMPTY_SCHEMAS;%n");
+            }
+            buffer.decrementIndent();
+        }
+        buffer.printf("default:%n");
+        buffer.incrementIndent();
+        headerGenerator.addImport(MessageGenerator.UNSUPPORTED_VERSION_EXCEPTION_CLASS);
+        buffer.printf("throw new UnsupportedVersionException(\"Unsupported %s API key \"" +
+            " + apiKey);%n", type);
+        buffer.decrementIndent();
+        buffer.decrementIndent();
+        buffer.printf("}%n");
         buffer.decrementIndent();
         buffer.printf("}%n");
     }
