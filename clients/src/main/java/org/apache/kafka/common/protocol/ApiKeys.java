@@ -18,8 +18,6 @@ package org.apache.kafka.common.protocol;
 
 import org.apache.kafka.common.message.ApiMessageType;
 import org.apache.kafka.common.message.ApiVersionsResponseData;
-import org.apache.kafka.common.protocol.types.Schema;
-import org.apache.kafka.common.protocol.types.Type;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -28,18 +26,8 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-
-import static org.apache.kafka.common.protocol.types.Type.BYTES;
-import static org.apache.kafka.common.protocol.types.Type.COMPACT_BYTES;
-import static org.apache.kafka.common.protocol.types.Type.COMPACT_NULLABLE_BYTES;
-import static org.apache.kafka.common.protocol.types.Type.COMPACT_NULLABLE_RECORDS;
-import static org.apache.kafka.common.protocol.types.Type.COMPACT_RECORDS;
-import static org.apache.kafka.common.protocol.types.Type.NULLABLE_BYTES;
-import static org.apache.kafka.common.protocol.types.Type.NULLABLE_RECORDS;
-import static org.apache.kafka.common.protocol.types.Type.RECORDS;
 
 /**
  * Identifiers for all the Kafka APIs
@@ -190,19 +178,8 @@ public enum ApiKeys {
         this.id = messageType.apiKey();
         this.name = messageType.name;
         this.clusterAction = clusterAction;
-        this.requiresDelayedAllocation = forwardable || shouldRetainsBufferReference(messageType.requestSchemas());
+        this.requiresDelayedAllocation = forwardable || messageType.retainsBufferReference();
         this.forwardable = forwardable;
-    }
-
-    private static boolean shouldRetainsBufferReference(Schema[] requestSchemas) {
-        boolean requestRetainsBufferReference = false;
-        for (Schema requestVersionSchema : requestSchemas) {
-            if (requestVersionSchema != null && retainsBufferReference(requestVersionSchema)) {
-                requestRetainsBufferReference = true;
-                break;
-            }
-        }
-        return requestRetainsBufferReference;
     }
 
     public static ApiKeys forId(int id) {
@@ -337,25 +314,6 @@ public enum ApiKeys {
 
     public static void main(String[] args) {
         System.out.println(toHtml());
-    }
-
-    private static boolean retainsBufferReference(Schema schema) {
-        final AtomicBoolean hasBuffer = new AtomicBoolean(false);
-        Schema.Visitor detector = new Schema.Visitor() {
-            @Override
-            public void visit(Type field) {
-                // avoid BooleanExpressionComplexity checkstyle warning
-                boolean isBytesType = field == BYTES || field == NULLABLE_BYTES ||
-                    field == COMPACT_BYTES || field == COMPACT_NULLABLE_BYTES;
-                boolean isRecordsType = field == RECORDS || field == NULLABLE_RECORDS ||
-                    field == COMPACT_RECORDS || field == COMPACT_NULLABLE_RECORDS;
-                if (isBytesType || isRecordsType) {
-                    hasBuffer.set(true);
-                }
-            }
-        };
-        schema.walk(detector);
-        return hasBuffer.get();
     }
 
     public static EnumSet<ApiKeys> brokerApis() {
