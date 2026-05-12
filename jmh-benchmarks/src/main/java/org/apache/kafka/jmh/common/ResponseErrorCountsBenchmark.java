@@ -17,12 +17,16 @@
 
 package org.apache.kafka.jmh.common;
 
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.FetchResponseData;
 import org.apache.kafka.common.message.ProduceResponseData;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.FetchResponse;
 import org.apache.kafka.common.requests.ProduceResponse;
+import org.apache.kafka.common.record.internal.RecordBatch;
 
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
@@ -39,6 +43,8 @@ import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.RunnerException;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
 
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -69,6 +75,10 @@ public class ResponseErrorCountsBenchmark {
 
     private ProduceResponse produceResponse;
     private FetchResponse fetchResponse;
+    // For the deprecated ProduceResponse(Map, int, List<Node>) constructor path which
+    // the broker hot-path uses (KafkaApis.scala:528). recordErrors is empty in the
+    // happy steady-state case this benchmark covers.
+    private Map<TopicIdPartition, ProduceResponse.PartitionResponse> partitionResponseMap;
 
     @Setup
     public void setup() {
@@ -105,6 +115,25 @@ public class ResponseErrorCountsBenchmark {
         }
         fetchData.responses().add(fetchTopic);
         fetchResponse = FetchResponse.of(fetchData);
+
+        // Construct the partition-response Map used by the deprecated
+        // ProduceResponse(Map, int, List<Node>) constructor — this is what
+        // KafkaApis.sendResponseCallback passes on the broker hot path.
+        partitionResponseMap = new HashMap<>(numPartitions);
+        Uuid topicId = Uuid.randomUuid();
+        for (int i = 0; i < numPartitions; i++) {
+            partitionResponseMap.put(
+                new TopicIdPartition(topicId, i, "benchmark"),
+                new ProduceResponse.PartitionResponse(
+                    Errors.NONE,
+                    0L,
+                    RecordBatch.NO_TIMESTAMP,
+                    0L,
+                    List.of(),   // empty recordErrors — 99.9% steady-state case
+                    null
+                )
+            );
+        }
     }
 
     @Benchmark
@@ -115,6 +144,18 @@ public class ResponseErrorCountsBenchmark {
     @Benchmark
     public Map<Errors, Integer> fetchErrorCounts() {
         return fetchResponse.errorCounts();
+    }
+
+    /**
+     * Benchmarks construction of a ProduceResponse via the deprecated
+     * Map-based constructor, which is the path exercised on the broker
+     * hot path (KafkaApis.sendResponseCallback). Steady-state recordErrors
+     * are empty, which was the case this benchmark covers.
+     */
+    @SuppressWarnings("deprecation")
+    @Benchmark
+    public AbstractResponse constructProduceResponse() {
+        return new ProduceResponse(partitionResponseMap, 0, List.of());
     }
 
     public static void main(String[] args) throws RunnerException {
