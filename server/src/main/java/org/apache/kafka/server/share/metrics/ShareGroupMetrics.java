@@ -107,6 +107,18 @@ public class ShareGroupMetrics implements AutoCloseable {
         topicPartitionsAcquireTimeMs.get(groupId).update(timeMs);
     }
 
+    public void removeGroupMetrics(String groupId) {
+        Histogram fetchRatio = topicPartitionsFetchRatio.remove(groupId);
+        if (fetchRatio != null) {
+            metricsGroup.removeMetric(TOPIC_PARTITIONS_FETCH_RATIO, Map.of("group", groupId));
+        }
+
+        Histogram acquireTime = topicPartitionsAcquireTimeMs.remove(groupId);
+        if (acquireTime != null) {
+            metricsGroup.removeMetric(TOPIC_PARTITIONS_ACQUIRE_TIME_MS, Map.of("group", groupId));
+        }
+    }
+
     // Visible for testing
     public Meter recordAcknowledgementMeter(byte ackType) {
         return recordAcknowledgementMeterMap.get(ackType);

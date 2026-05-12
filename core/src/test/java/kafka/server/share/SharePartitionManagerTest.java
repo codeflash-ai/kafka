@@ -127,6 +127,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -2983,6 +2984,45 @@ public class SharePartitionManagerTest {
         Mockito.verify(sp0, times(1)).markFenced();
         Mockito.verify(sp1, times(1)).markFenced();
         Mockito.verify(mockReplicaManager, times(2)).removeListener(any(), any());
+    }
+
+    @Test
+    public void testShareGroupListenerRemovesOnlyEmptyGroupMetrics() {
+        String groupId = "grp";
+        String otherGroupId = "grp-other";
+        String memberId1 = Uuid.randomUuid().toString();
+        String memberId2 = Uuid.randomUuid().toString();
+
+        ShareSessionCache cache = new ShareSessionCache(10);
+        cache.maybeCreateSession(groupId, memberId1, new ImplicitLinkedHashCollection<>(), CONNECTION_ID);
+        cache.maybeCreateSession(groupId, memberId2, new ImplicitLinkedHashCollection<>(), "id-2");
+
+        ShareGroupMetrics shareGroupMetrics = new ShareGroupMetrics(time);
+        shareGroupMetrics.recordTopicPartitionsFetchRatio(groupId, 50);
+        shareGroupMetrics.recordTopicPartitionsAcquireTimeMs(groupId, 10);
+        shareGroupMetrics.recordTopicPartitionsFetchRatio(otherGroupId, 75);
+        shareGroupMetrics.recordTopicPartitionsAcquireTimeMs(otherGroupId, 20);
+
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withCache(cache)
+            .withShareGroupMetrics(shareGroupMetrics)
+            .withReplicaManager(mockReplicaManager)
+            .build();
+
+        assertNotNull(shareGroupMetrics.topicPartitionsFetchRatio(groupId));
+        assertNotNull(shareGroupMetrics.topicPartitionsAcquireTimeMs(groupId));
+        assertNotNull(shareGroupMetrics.topicPartitionsFetchRatio(otherGroupId));
+        assertNotNull(shareGroupMetrics.topicPartitionsAcquireTimeMs(otherGroupId));
+
+        cache.connectionDisconnectListener().onDisconnect(CONNECTION_ID);
+        assertNotNull(shareGroupMetrics.topicPartitionsFetchRatio(groupId));
+        assertNotNull(shareGroupMetrics.topicPartitionsAcquireTimeMs(groupId));
+
+        cache.connectionDisconnectListener().onDisconnect("id-2");
+        assertNull(shareGroupMetrics.topicPartitionsFetchRatio(groupId));
+        assertNull(shareGroupMetrics.topicPartitionsAcquireTimeMs(groupId));
+        assertNotNull(shareGroupMetrics.topicPartitionsFetchRatio(otherGroupId));
+        assertNotNull(shareGroupMetrics.topicPartitionsAcquireTimeMs(otherGroupId));
     }
 
     @Test
