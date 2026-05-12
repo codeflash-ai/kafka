@@ -29,7 +29,7 @@ import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.Records;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.EnumMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -127,12 +127,7 @@ public class FetchResponse extends AbstractResponse {
 
     @Override
     public Map<Errors, Integer> errorCounts() {
-        // In steady state on a healthy broker this map typically holds a single
-        // entry (Errors.NONE). A 4-slot HashMap is therefore dramatically smaller
-        // than EnumMap<Errors>, whose backing Object[] is sized by the Errors
-        // enum cardinality (~135 slots). Callers consume the returned map via
-        // Map<Errors, Integer> — no EnumMap-specific API is used.
-        Map<Errors, Integer> errorCounts = new HashMap<>(4);
+        Map<Errors, Integer> errorCounts = new EnumMap<>(Errors.class);
         updateErrorCounts(errorCounts, error());
         data.responses().forEach(topicResponse ->
             topicResponse.partitions().forEach(partition ->
