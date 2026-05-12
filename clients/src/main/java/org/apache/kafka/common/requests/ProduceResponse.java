@@ -25,11 +25,11 @@ import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 import org.apache.kafka.common.record.internal.RecordBatch;
 
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.stream.Collectors;
 
 /**
  * This wrapper supports both v0 and v8 of ProduceResponse.
@@ -108,6 +108,22 @@ public class ProduceResponse extends AbstractResponse {
                 tpr = new ProduceResponseData.TopicProduceResponse().setName(tp.topic()).setTopicId(tp.topicId());
                 data.responses().add(tpr);
             }
+            // On the steady-state happy path response.recordErrors is empty.
+            // Avoid allocating Stream, Collector, and ReduceOps scaffolding for
+            // the empty case; use a plain ArrayList populated via a for-loop
+            // otherwise, which matches the generated List<BatchIndexAndErrorMessage>
+            // contract and skips ~6 stream-related allocations per partition.
+            List<ProduceResponseData.BatchIndexAndErrorMessage> generatedRecordErrors;
+            if (response.recordErrors.isEmpty()) {
+                generatedRecordErrors = List.of();
+            } else {
+                generatedRecordErrors = new ArrayList<>(response.recordErrors.size());
+                for (RecordError e : response.recordErrors) {
+                    generatedRecordErrors.add(new ProduceResponseData.BatchIndexAndErrorMessage()
+                        .setBatchIndex(e.batchIndex)
+                        .setBatchIndexErrorMessage(e.message));
+                }
+            }
             tpr.partitionResponses()
                 .add(new ProduceResponseData.PartitionProduceResponse()
                     .setIndex(tp.partition())
@@ -117,12 +133,7 @@ public class ProduceResponse extends AbstractResponse {
                     .setErrorMessage(response.errorMessage)
                     .setErrorCode(response.error.code())
                     .setCurrentLeader(response.currentLeader != null ? response.currentLeader : new LeaderIdAndEpoch())
-                    .setRecordErrors(response.recordErrors
-                        .stream()
-                        .map(e -> new ProduceResponseData.BatchIndexAndErrorMessage()
-                            .setBatchIndex(e.batchIndex)
-                            .setBatchIndexErrorMessage(e.message))
-                        .collect(Collectors.toList())));
+                    .setRecordErrors(generatedRecordErrors));
         });
         nodeEndpoints.forEach(endpoint -> data.nodeEndpoints()
                 .add(new ProduceResponseData.NodeEndpoint()
