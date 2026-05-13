@@ -1732,6 +1732,13 @@ class DefaultStatePersisterTest {
     }
 
     @Test
+    public void testDefaultPersisterConstructorDoesNotStartStateManager() {
+        PersisterStateManager psm = mock(PersisterStateManager.class);
+        new DefaultStatePersister(psm);
+        verify(psm, times(0)).start();
+    }
+
+    @Test
     public void testDefaultPersisterClose() {
         PersisterStateManager psm = mock(PersisterStateManager.class);
         DefaultStatePersister dsp = new DefaultStatePersister(psm);

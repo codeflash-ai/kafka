@@ -55,7 +55,7 @@ import org.apache.kafka.server.metrics.{ClientTelemetryExporterPlugin, KafkaYamm
 import org.apache.kafka.server.network.{EndpointReadyFutures, KafkaAuthorizerServerInfo}
 import org.apache.kafka.server.share.persister.{DefaultStatePersister, NoOpStatePersister, Persister, PersisterStateManager}
 import org.apache.kafka.server.share.session.ShareSessionCache
-import org.apache.kafka.server.util.timer.{SystemTimer, SystemTimerReaper, Timer}
+import org.apache.kafka.server.util.timer.{LazySystemTimerReaper, SystemTimer, SystemTimerReaper, Timer}
 import org.apache.kafka.server.util.{Deadline, FutureUtils, KafkaScheduler, NetworkPartitionMetadataClient, PartitionMetadataClient}
 import org.apache.kafka.server.{AssignmentsManager, BrokerFeatures, BrokerLifecycleManager, ClientMetricsManager, DefaultApiVersionManager, DelayedActionQueue, FetchManager, FetchSessionCacheShard, KRaftTopicCreator, NodeToControllerChannelManagerImpl, ProcessRole, RaftControllerNodeProvider}
 import org.apache.kafka.server.transaction.AddPartitionsToTxnManager
@@ -381,7 +381,7 @@ class BrokerServer(
       shareCoordinator = createShareCoordinator()
 
       /* create shared timer for share group components */
-      shareGroupTimer = new SystemTimerReaper("share-group-reaper", new SystemTimer("share-group"))
+      shareGroupTimer = new LazySystemTimerReaper("share-group-reaper", new SystemTimer("share-group"))
 
       /* create persister */
       persister = createShareStatePersister()
