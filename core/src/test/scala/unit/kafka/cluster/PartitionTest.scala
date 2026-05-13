@@ -4015,7 +4015,7 @@ class PartitionTest extends AbstractPartitionTest {
     when(shareFetch.checkAndComplete(new DelayedShareFetchPartitionKey(topicId.get, topicPartition.partition())))
       .thenThrow(new RuntimeException("uh oh"))
 
-    val delayedOperations = new DelayedOperations(topicId, topicPartition, produce, fetch, deleteRecords, shareFetch)
+    val delayedOperations = new DelayedOperations(topicId, topicPartition, produce, fetch, deleteRecords, () => Some(shareFetch))
     val spyLogManager = spy(logManager)
     val partition = new Partition(topicPartition,
       replicaLagTimeMaxMs = ReplicationConfigs.REPLICA_LAG_TIME_MAX_MS_DEFAULT,

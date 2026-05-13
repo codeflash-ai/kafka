@@ -64,15 +64,16 @@ class DelayedOperations(topicId: Option[Uuid],
                         produce: DelayedOperationPurgatory[DelayedProduce],
                         fetch: DelayedOperationPurgatory[DelayedFetch],
                         deleteRecords: DelayedOperationPurgatory[DelayedDeleteRecords],
-                        shareFetch: DelayedOperationPurgatory[DelayedShareFetch]) extends Logging {
+                        shareFetch: () => Option[DelayedOperationPurgatory[DelayedShareFetch]]) extends Logging {
 
   def checkAndCompleteAll(): Unit = {
     val requestKey = new TopicPartitionOperationKey(topicPartition)
     Utils.swallow(this.logger.underlying, Level.ERROR, () => fetch.checkAndComplete(requestKey))
     Utils.swallow(this.logger.underlying, Level.ERROR, () => produce.checkAndComplete(requestKey))
     Utils.swallow(this.logger.underlying, Level.ERROR, () => deleteRecords.checkAndComplete(requestKey))
-    if (topicId.isDefined) Utils.swallow(this.logger.underlying, Level.ERROR, () => shareFetch.checkAndComplete(
-      new DelayedShareFetchPartitionKey(topicId.get, topicPartition.partition())))
+    topicId.foreach(id => shareFetch().foreach(purgatory =>
+      Utils.swallow(this.logger.underlying, Level.ERROR, () => purgatory.checkAndComplete(
+        new DelayedShareFetchPartitionKey(id, topicPartition.partition())))))
   }
 
   def numDelayedDelete: Int = deleteRecords.numDelayed()
@@ -116,7 +117,7 @@ object Partition {
       replicaManager.delayedProducePurgatory,
       replicaManager.delayedFetchPurgatory,
       replicaManager.delayedDeleteRecordsPurgatory,
-      replicaManager.delayedShareFetchPurgatory)
+      () => replicaManager.delayedShareFetchPurgatoryIfInitialized)
 
     new Partition(topicPartition,
       _topicId = topicId,

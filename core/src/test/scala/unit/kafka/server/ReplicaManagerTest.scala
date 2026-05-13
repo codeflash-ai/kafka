@@ -5962,6 +5962,10 @@ class ReplicaManagerTest {
       val groupId = "grp"
       val tp1 = new TopicIdPartition(Uuid.randomUuid, new TopicPartition("foo1", 0))
       val topicPartitions = util.List.of(tp1)
+      val shareFetchReaperName = s"ExpirationReaper-${config.brokerId}-ShareFetch"
+
+      Partition(tp1, time, rm)
+      assertFalse(threadExists(shareFetchReaperName))
 
       val sp1 = mock(classOf[SharePartition])
       val sharePartitions = new util.LinkedHashMap[TopicIdPartition, SharePartition]
@@ -5995,6 +5999,7 @@ class ReplicaManagerTest {
       when(sp1.maybeAcquireFetchLock(any())).thenReturn(false)
 
       rm.addDelayedShareFetchRequest(delayedShareFetch = delayedShareFetch, delayedShareFetchKeys = delayedShareFetchWatchKeys)
+      waitUntilTrue(() => threadExists(shareFetchReaperName), "ShareFetch reaper did not start.", 1000)
       verify(delayedShareFetch, times(0)).forceComplete()
       assertEquals(1, rm.delayedShareFetchPurgatory.watched)
 
@@ -6120,6 +6125,10 @@ class ReplicaManagerTest {
       }
       0 == nonDemonThreads.size
     }, s"Found unexpected ${nonDemonThreads.size} NonDaemon threads=${nonDemonThreads.map(t => t.getName).mkString(", ")}", waitTimeMs)
+  }
+
+  private def threadExists(name: String): Boolean = {
+    Thread.getAllStackTraces.keySet.asScala.exists(_.getName == name)
   }
 
   private def yammerGaugeValue[T](metricName: String): Option[T] = {
