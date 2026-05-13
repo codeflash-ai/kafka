@@ -113,7 +113,7 @@ public class ShareSessionCache {
         sessions.clear();
         numMembersPerGroup.clear();
         numPartitions = 0;
-        // Avoid cleaning up connectionIdToSessionMap as that map is cleaned when the client disconnects.
+        connectionIdToSessionMap.clear();
     }
 
     public synchronized long totalPartitions() {

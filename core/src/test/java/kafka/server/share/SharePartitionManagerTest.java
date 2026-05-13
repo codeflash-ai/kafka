@@ -3017,11 +3017,10 @@ public class SharePartitionManagerTest {
         Mockito.verify(mockReplicaManager, times(1)).removeListener(any(), any());
         Mockito.verify(partitionCache, times(0)).topicIdPartitionsForGroup(groupId);
 
-        // Invoke listeners by simulating connection disconnect for member. As the group is empty,
-        // hence onGroupEmpty method should be invoked and should complete without any exception.
+        // Simulate the later connection disconnect. Because removeAllSessions cleared the connection
+        // map during the feature-disable path, this should now be a no-op.
         cache.connectionDisconnectListener().onDisconnect(CONNECTION_ID);
-        // Verify that the listener is called for the group.
-        Mockito.verify(partitionCache, times(1)).topicIdPartitionsForGroup(groupId);
+        Mockito.verify(partitionCache, times(0)).topicIdPartitionsForGroup(groupId);
     }
 
     private Timer systemTimerReaper() {

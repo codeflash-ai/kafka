@@ -155,6 +155,9 @@ public class ShareSessionCacheTest {
         cache.removeAllSessions();
         assertEquals(0, cache.size());
         assertEquals(0, cache.totalPartitions());
+        assertNull(cache.connectionSessionKeyAndState("conn-1"));
+        assertNull(cache.connectionSessionKeyAndState("conn-2"));
+        assertNull(cache.connectionSessionKeyAndState("conn-3"));
     }
 
     @Test
