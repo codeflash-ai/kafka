@@ -894,6 +894,7 @@ public class SharePartitionManager implements AutoCloseable {
                     removeSharePartitionFromCache(new SharePartitionKey(groupId, topicIdPartition), partitionCache, replicaManager)
                 );
             }
+            shareGroupMetrics.removeGroupMetrics(groupId);
         }
     }
 
