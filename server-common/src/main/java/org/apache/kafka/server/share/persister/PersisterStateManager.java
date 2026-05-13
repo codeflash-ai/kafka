@@ -159,13 +159,13 @@ public class PersisterStateManager {
     }
 
     public void enqueue(PersisterStateManagerHandler handler) {
+        start();
         this.sender.enqueue(handler);
     }
 
     public void start() {
         if (isStarted.compareAndSet(false, true)) {
             this.sender.start();
-            isStarted.set(true);
         }
     }
 

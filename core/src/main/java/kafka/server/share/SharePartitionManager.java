@@ -53,8 +53,8 @@ import org.apache.kafka.server.share.session.ShareSession;
 import org.apache.kafka.server.share.session.ShareSessionCache;
 import org.apache.kafka.server.share.session.ShareSessionKey;
 import org.apache.kafka.server.storage.log.FetchParams;
+import org.apache.kafka.server.util.timer.LazySystemTimerReaper;
 import org.apache.kafka.server.util.timer.SystemTimer;
-import org.apache.kafka.server.util.timer.SystemTimerReaper;
 import org.apache.kafka.server.util.timer.Timer;
 import org.apache.kafka.server.util.timer.TimerTask;
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats;
@@ -203,7 +203,7 @@ public class SharePartitionManager implements AutoCloseable {
             cache,
             partitionCache,
             defaultRecordLockDurationMs,
-            new SystemTimerReaper("share-group-lock-timeout-reaper",
+            new LazySystemTimerReaper("share-group-lock-timeout-reaper",
                 new SystemTimer("share-group-lock-timeout")),
             maxDeliveryCount,
             maxInFlightRecords,

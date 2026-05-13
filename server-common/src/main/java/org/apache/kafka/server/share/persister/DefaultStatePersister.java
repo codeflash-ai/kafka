@@ -47,7 +47,6 @@ public class DefaultStatePersister implements Persister {
 
     public DefaultStatePersister(PersisterStateManager stateManager) {
         this.stateManager = stateManager;
-        this.stateManager.start();
     }
 
     @Override

@@ -180,6 +180,7 @@ class ReplicaManager(val config: KafkaConfig,
   private val addPartitionsToTxnConfig = new AddPartitionsToTxnConfig(config)
   private val shareFetchPurgatoryName = "ShareFetch"
   private val delayedShareFetchTimer = new SystemTimer(shareFetchPurgatoryName)
+  private val delayedShareFetchPurgatoryLock = new Object
 
   val delayedProducePurgatory = delayedProducePurgatoryParam.getOrElse(
     new DelayedOperationPurgatory[DelayedProduce](
@@ -202,10 +203,27 @@ class ReplicaManager(val config: KafkaConfig,
   val delayedRemoteListOffsetsPurgatory = delayedRemoteListOffsetsPurgatoryParam.getOrElse(
     new DelayedOperationPurgatory[DelayedRemoteListOffsets](
       "RemoteListOffsets", config.brokerId))
-  val delayedShareFetchPurgatory = delayedShareFetchPurgatoryParam.getOrElse(
-    new DelayedOperationPurgatory[DelayedShareFetch](
-      shareFetchPurgatoryName, delayedShareFetchTimer, config.brokerId,
-      config.shareGroupConfig.shareFetchPurgatoryPurgeIntervalRequests))
+  @volatile private var delayedShareFetchPurgatoryInstance = delayedShareFetchPurgatoryParam.orNull
+
+  def delayedShareFetchPurgatory: DelayedOperationPurgatory[DelayedShareFetch] = {
+    var purgatory = delayedShareFetchPurgatoryInstance
+    if (purgatory == null) {
+      delayedShareFetchPurgatoryLock.synchronized {
+        purgatory = delayedShareFetchPurgatoryInstance
+        if (purgatory == null) {
+          purgatory = new DelayedOperationPurgatory[DelayedShareFetch](
+            shareFetchPurgatoryName, delayedShareFetchTimer, config.brokerId,
+            config.shareGroupConfig.shareFetchPurgatoryPurgeIntervalRequests)
+          delayedShareFetchPurgatoryInstance = purgatory
+        }
+      }
+    }
+    purgatory
+  }
+
+  private[kafka] def delayedShareFetchPurgatoryIfInitialized: Option[DelayedOperationPurgatory[DelayedShareFetch]] = {
+    Option(delayedShareFetchPurgatoryInstance)
+  }
 
   /* epoch of the controller that last changed the leader */
   protected val localBrokerId = config.brokerId
@@ -307,8 +325,8 @@ class ReplicaManager(val config: KafkaConfig,
     delayedFetchPurgatory.checkAndComplete(topicPartitionOperationKey)
     delayedRemoteFetchPurgatory.checkAndComplete(topicPartitionOperationKey)
     delayedRemoteListOffsetsPurgatory.checkAndComplete(topicPartitionOperationKey)
-    if (topicId.isDefined) delayedShareFetchPurgatory.checkAndComplete(
-      new DelayedShareFetchPartitionKey(topicId.get, topicPartition.partition()))
+    topicId.foreach(id => delayedShareFetchPurgatoryIfInitialized.foreach(_.checkAndComplete(
+      new DelayedShareFetchPartitionKey(id, topicPartition.partition()))))
   }
 
   /**
@@ -346,6 +364,9 @@ class ReplicaManager(val config: KafkaConfig,
    * @param timerTask The timer task to be added to the delayedShareFetchTimer
    */
   private[server] def addShareFetchTimerRequest(timerTask: TimerTask): Unit = {
+    // Share fetch timer tasks only occur on the first real share request, so
+    // initialize the purgatory lazily here instead of on broker startup.
+    delayedShareFetchPurgatory
     delayedShareFetchTimer.add(timerTask)
   }
 
@@ -863,8 +884,8 @@ class ReplicaManager(val config: KafkaConfig,
             delayedProducePurgatory.checkAndComplete(requestKey)
             delayedFetchPurgatory.checkAndComplete(requestKey)
             delayedDeleteRecordsPurgatory.checkAndComplete(requestKey)
-            if (topicIdPartition.topicId != Uuid.ZERO_UUID) delayedShareFetchPurgatory.checkAndComplete(new DelayedShareFetchPartitionKey(
-              topicIdPartition.topicId, topicIdPartition.partition))
+            if (topicIdPartition.topicId != Uuid.ZERO_UUID) delayedShareFetchPurgatoryIfInitialized.foreach(_.checkAndComplete(
+              new DelayedShareFetchPartitionKey(topicIdPartition.topicId, topicIdPartition.partition)))
           case LeaderHwChange.SAME =>
             // probably unblock some follower fetch requests since log end offset has been updated
             delayedFetchPurgatory.checkAndComplete(requestKey)
@@ -2222,7 +2243,7 @@ class ReplicaManager(val config: KafkaConfig,
     delayedRemoteListOffsetsPurgatory.shutdown()
     delayedProducePurgatory.shutdown()
     delayedDeleteRecordsPurgatory.shutdown()
-    delayedShareFetchPurgatory.shutdown()
+    delayedShareFetchPurgatoryIfInitialized.foreach(_.shutdown())
     if (checkpointHW)
       checkpointHighWatermarks()
     replicaSelectorPlugin.foreach(_.close)
