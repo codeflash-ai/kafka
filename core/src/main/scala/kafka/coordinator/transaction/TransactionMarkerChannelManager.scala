@@ -175,6 +175,7 @@ class TransactionMarkerChannelManager(
   this.logIdent = "[Transaction Marker Channel Manager " + config.brokerId + "]: "
 
   private val interBrokerListenerName: ListenerName = config.interBrokerListenerName
+  private val markersQueueLock = new Object()
 
   private val markersQueuePerBroker: concurrent.Map[Int, TxnMarkerQueue] = new ConcurrentHashMap[Int, TxnMarkerQueue]().asScala
 
@@ -210,16 +211,15 @@ class TransactionMarkerChannelManager(
 
   private[transaction] def addMarkersForBroker(broker: Node, txnTopicPartition: Int, pendingCompleteTxnAndMarker: PendingCompleteTxnAndMarkerEntry): Unit = {
     val brokerId = broker.id
-
-    // we do not synchronize on the update of the broker node with the enqueuing,
-    // since even if there is a race condition we will just retry
-    val brokerRequestQueue = markersQueuePerBroker.getOrElseUpdate(brokerId, {
-      // Note that this may get called more than once if threads have a close race while adding new queue.
-      info(s"Creating new marker queue map to destination broker $brokerId")
-      new TxnMarkerQueue(broker)
-    })
-    brokerRequestQueue.destination = broker
-    brokerRequestQueue.addMarkers(txnTopicPartition, pendingCompleteTxnAndMarker)
+    markersQueueLock.synchronized {
+      val brokerRequestQueue = markersQueuePerBroker.getOrElseUpdate(brokerId, {
+        // Note that this may get called more than once if threads have a close race while adding new queue.
+        info(s"Creating new marker queue map to destination broker $brokerId")
+        new TxnMarkerQueue(broker)
+      })
+      brokerRequestQueue.destination = broker
+      brokerRequestQueue.addMarkers(txnTopicPartition, pendingCompleteTxnAndMarker)
+    }
 
     trace(s"Added marker ${pendingCompleteTxnAndMarker.txnMarkerEntry} for transactional id" +
       s" ${pendingCompleteTxnAndMarker.pendingCompleteTxn.transactionalId} to destination broker $brokerId")
@@ -464,11 +464,16 @@ class TransactionMarkerChannelManager(
       }
     }
 
-    markersQueuePerBroker.foreach { case(brokerId, brokerQueue) =>
-      brokerQueue.removeMarkersForTxnTopicPartition(txnTopicPartitionId).foreach { queue =>
-        for (entry <- queue.asScala) {
-          info(s"Removing $entry for txn partition $txnTopicPartitionId to destination broker $brokerId")
-          removeMarkersForTxn(entry.pendingCompleteTxn)
+    markersQueueLock.synchronized {
+      markersQueuePerBroker.foreach { case(brokerId, brokerQueue) =>
+        brokerQueue.removeMarkersForTxnTopicPartition(txnTopicPartitionId).foreach { queue =>
+          for (entry <- queue.asScala) {
+            info(s"Removing $entry for txn partition $txnTopicPartitionId to destination broker $brokerId")
+            removeMarkersForTxn(entry.pendingCompleteTxn)
+          }
+        }
+        if (brokerQueue.totalNumMarkers == 0) {
+          markersQueuePerBroker.remove(brokerId, brokerQueue)
         }
       }
     }
