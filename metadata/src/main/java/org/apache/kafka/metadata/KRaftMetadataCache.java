@@ -137,9 +137,9 @@ public class KRaftMetadataCache implements MetadataCache {
             List<Integer> filteredReplicas = maybeFilterAliveReplicas(image, partition.replicas, listenerName, errorUnavailableEndpoints);
             List<Integer> filteredIsr = maybeFilterAliveReplicas(image, partition.isr, listenerName, errorUnavailableEndpoints);
             List<Integer> offlineReplicas = getOfflineReplicas(image, partition, listenerName);
-            Optional<Node> maybeLeader = getAliveEndpoint(image, partition.leader, listenerName);
+            boolean hasAliveLeader = hasAliveEndpoint(image, partition.leader, listenerName);
             Errors error;
-            if (maybeLeader.isEmpty()) {
+            if (!hasAliveLeader) {
                 if (!image.cluster().brokers().containsKey(partition.leader)) {
                     log.debug("Error while fetching metadata for {}-{}: leader not available", topicName, partitionId);
                     error = Errors.LEADER_NOT_AVAILABLE;
@@ -168,7 +168,7 @@ public class KRaftMetadataCache implements MetadataCache {
                 return new MetadataResponsePartition()
                     .setErrorCode(error.code())
                     .setPartitionIndex(partitionId)
-                    .setLeaderId(maybeLeader.get().id())
+                    .setLeaderId(partition.leader)
                     .setLeaderEpoch(partition.leaderEpoch)
                     .setReplicaNodes(filteredReplicas)
                     .setIsrNodes(filteredIsr)
@@ -210,10 +210,10 @@ public class KRaftMetadataCache implements MetadataCache {
             List<Integer> filteredReplicas = maybeFilterAliveReplicas(image, partition.replicas, listenerName, false);
             List<Integer> filteredIsr = maybeFilterAliveReplicas(image, partition.isr, listenerName, false);
             List<Integer> offlineReplicas = getOfflineReplicas(image, partition, listenerName);
-            Optional<Node> maybeLeader = getAliveEndpoint(image, partition.leader, listenerName);
+            boolean hasAliveLeader = hasAliveEndpoint(image, partition.leader, listenerName);
             result.add(new DescribeTopicPartitionsResponsePartition()
                 .setPartitionIndex(partitionId)
-                .setLeaderId(maybeLeader.map(Node::id).orElse(MetadataResponse.NO_LEADER_ID))
+                .setLeaderId(hasAliveLeader ? partition.leader : MetadataResponse.NO_LEADER_ID)
                 .setLeaderEpoch(partition.leaderEpoch)
                 .setReplicaNodes(filteredReplicas)
                 .setIsrNodes(filteredIsr)
@@ -249,9 +249,9 @@ public class KRaftMetadataCache implements MetadataCache {
      *
      * @return None if broker is not alive or if the broker does not have a listener named `listenerName`.
      */
-    private Optional<Node> getAliveEndpoint(MetadataImage image, int id, ListenerName listenerName) {
-        return image.cluster().broker(id) == null ? Optional.empty() :
-            image.cluster().broker(id).node(listenerName.value());
+    private boolean hasAliveEndpoint(MetadataImage image, int id, ListenerName listenerName) {
+        BrokerRegistration broker = image.cluster().broker(id);
+        return broker != null && broker.listeners().containsKey(listenerName.value());
     }
 
     @Override
